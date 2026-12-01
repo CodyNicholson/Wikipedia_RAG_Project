@@ -1,0 +1,18 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Wikipedia dump, extracted text and search index (tens of GB, rebuilt by the scripts in data-pipeline/)
+data/
+
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.idea/
+.vscode/
+claude_logs/
+pipeline-run.sh
