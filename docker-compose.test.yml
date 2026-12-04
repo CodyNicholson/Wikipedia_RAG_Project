@@ -1,0 +1,37 @@
+# Isolated test stack, safe to run while another project is live behind the tunnel:
+#   docker compose -p wikirag-test -f docker-compose.yml -f docker-compose.test.yml up -d --build
+# Renames every container, drops all host ports except the UI on 127.0.0.1:3901 and keeps
+# the frontend off the external tunnel-net. It shares the real ollama-models volume (so the
+# model isn't downloaded twice) and reads ./data/index like the real stack.
+# Every service with a container_name in docker-compose.yml needs an entry here.
+name: wikirag-test
+
+services:
+  ollama:
+    container_name: wikirag-test-ollama
+    restart: "no"
+
+  model-pull:
+    container_name: wikirag-test-model-pull
+
+  backend:
+    container_name: wikirag-test-backend
+    ports: !reset []
+    restart: "no"
+    environment:
+      INDEX_DIR: ${TEST_INDEX_DIR:-/data/index}
+    volumes: !override
+      - ${TEST_INDEX_HOST_DIR:-./data/index}:/data/index
+
+  frontend:
+    container_name: wikirag-test-frontend
+    ports: !override
+      - "127.0.0.1:3901:80"
+    restart: "no"
+    networks: !override
+      - default
+
+volumes:
+  ollama-models:
+    name: wikipedia_rag_project_ollama-models
+    external: true

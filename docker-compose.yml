@@ -1,0 +1,134 @@
+# Wikipedia RAG ("Sidenote"): nginx + React UI -> FastAPI (BM25 search + rerank) -> Ollama.
+#
+# The search index is built once from the Wikipedia dump by data-pipeline/build_data.sh into
+# ./data/index (tens of GB, git-ignored); this stack only reads it.
+# Host ports are bound to 127.0.0.1: Docker's iptables rules bypass ufw, so a bare "3000:80"
+# would be reachable on the server's public IP. The public way in is the Cloudflare tunnel,
+# which reaches rixus-frontend:80 on the external tunnel-net network.
+name: wikipedia_rag_project
+
+services:
+  # Local LLM server. One request at a time: on a 4-core CPU parallel requests only make every
+  # answer slower. The model stays loaded for 24 h so visitors don't wait for it to load.
+  ollama:
+    image: ollama/ollama:0.40.17
+    container_name: wikirag-ollama
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_MAX_QUEUE: "8"
+      OLLAMA_KEEP_ALIVE: 24h
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      - llm-net
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    mem_limit: 6g
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # One-shot: downloads the model into the ollama-models volume (a no-op once it is there) and
+  # exits 0. The download happens inside the ollama container; this only asks for it.
+  model-pull:
+    image: ollama/ollama:0.40.17
+    container_name: wikirag-model-pull
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5:3b}"]
+    environment:
+      OLLAMA_HOST: ollama:11434
+    networks:
+      - llm-net
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  backend:
+    build: ./backend
+    container_name: wikirag-backend
+    environment:
+      INDEX_DIR: /data/index
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_THINK: ${OLLAMA_THINK:-}
+      ASK_PER_MINUTE: ${ASK_PER_MINUTE:-3}
+      ASK_PER_DAY: ${ASK_PER_DAY:-60}
+      MAX_QUEUE: ${MAX_QUEUE:-6}
+      HF_HUB_OFFLINE: "1"
+    # Read-write only because tantivy opens its (pre-created, world-writable) lock files for
+    # writing; the directory and index files are not writable by this container's user.
+    volumes:
+      - ./data/index:/data/index
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - default
+      - llm-net
+    depends_on:
+      model-pull:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 3g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # Production build served by unprivileged nginx on :80
+  frontend:
+    build: ./frontend
+    container_name: rixus-frontend
+    ports:
+      - "127.0.0.1:3000:80"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+    networks:
+      - default
+      - tunnel-net
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # Data pipeline (not started by `up`): docker compose --profile pipeline run --rm pipeline ...
+  # Uses the backend image so the index is written by the same tantivy version that reads it.
+  pipeline:
+    build: ./backend
+    profiles: ["pipeline"]
+    user: "${PIPELINE_UID:-1000}:${PIPELINE_GID:-1000}"
+    volumes:
+      - ./data:/data
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  ollama-models:
+
+networks:
+  # Backend <-> Ollama. Not internal: Ollama downloads the model from ollama.com.
+  llm-net:
+  tunnel-net:
+    external: true

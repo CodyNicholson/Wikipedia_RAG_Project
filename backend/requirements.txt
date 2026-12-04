@@ -1,0 +1,12 @@
+# Runtime (API server)
+fastapi==0.165.0
+uvicorn==0.55.0
+httpx==0.29.0
+tantivy==0.27.0
+fastembed==0.9.1
+# Data pipeline (dump extraction and index build). The index is written by the same tantivy
+# version the API reads it with, so keep both in this one file.
+lxml==6.2.1
+mwparserfromhell==0.7.2
+zstandard==0.25.0
+orjson==3.13.0
